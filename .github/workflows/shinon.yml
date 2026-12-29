@@ -1,0 +1,103 @@
+name: Shinon Test
+on:
+  push:
+    paths: ['.github/workflows/shinon.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  shinon:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare Shinon in temporary checkout
+        shell: python
+        run: |
+          from pathlib import Path
+          import json, shutil
+          root=Path('entry/src/main')
+          cfg=root/'config.json'
+          data=json.loads(cfg.read_text(encoding='utf-8-sig'))
+          data['app'].update(bundleName='com.shinri.shinontest',vendor='Shinri',version={'code':1,'name':'0.1.0'})
+          data['module']['js'][0]['pages']=['pages/index/index']
+          cfg.write_text(json.dumps(data))
+          labels=root/'resources/base/element/string.json'
+          info=json.loads(labels.read_text(encoding='utf-8-sig'))
+          for item in info['string']:
+              item['value']='Shinon Test'
+          labels.write_text(json.dumps(info))
+          js=root/'js/MainAbility'
+          shutil.rmtree(js)
+          shutil.rmtree(root/'resources/rawfile',ignore_errors=True)
+          page=js/'pages/index'
+          page.mkdir(parents=True)
+          (js/'app.js').write_text('export default { onCreate() {}, onDestroy() {} };')
+          (page/'index.hml').write_text('''<div class="screen">
+            <text class="tag">SHINON   /   TEST  01</text>
+            <div class="line"></div>
+            <text class="hello">Hello, Shinri!</text>
+            <text class="state">{{ status }}</text>
+            <div class="button" @click="testTap">
+              <text class="label">{{ action }}</text>
+            </div>
+            <text class="foot">FIT 3    /    OFFLINE</text>
+          </div>''')
+          (page/'index.js').write_text('''export default {
+            data: { count: 0, status: "Ready for touch", action: "Tap to test" },
+            testTap() {
+              this.count = this.count + 1;
+              this.status = "Touch OK  /  " + this.count;
+              this.action = "Tap again";
+            }
+          };''')
+          (page/'index.css').write_text('''.screen { width: 100%; height: 100%; flex-direction: column; align-items: center; justify-content: center; background-color: #100818; }
+          .tag { font-size: 22px; color: #FF8BCC; height: 48px; }
+          .line { width: 298px; height: 3px; background-color: #FF3299; }
+          .hello { font-size: 44px; color: #FFFFFF; height: 88px; }
+          .state { font-size: 25px; color: #A7F5DC; height: 50px; }
+          .button { width: 300px; height: 76px; border-radius: 22px; margin-top: 22px; background-color: #FF70B6; align-items: center; justify-content: center; }
+          .label { font-size: 29px; color: #20091E; }
+          .foot { font-size: 18px; height: 56px; color: #BAA7CB; }''')
+
+      - name: Install system deps
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev
+
+      # CLT 6.1.1.280：与工程 modelVersion 6.1.1 / faMode 匹配（勿随手升 26.x，老工程形态可能不兼容）
+      - name: Setup HarmonyOS Command Line Tools
+        id: ohos
+        uses: ErBWs/setup-ohos@v2
+        with:
+          version: 6.1.1.280
+          cache: true
+
+      - name: Ensure toolchain on PATH
+        run: |
+          for p in "$HOME/ohos-sdk/command-line-tools/bin" "$HOME/ohos-sdk/command-line-tools/tool/node/bin"; do
+            if [ -d "$p" ]; then echo "$p" >> "$GITHUB_PATH"; fi
+          done
+          if [ -d "$HOME/ohos-sdk/command-line-tools/sdk" ]; then
+            echo "HOS_SDK_HOME=$HOME/ohos-sdk/command-line-tools/sdk" >> "$GITHUB_ENV"
+          fi
+          echo "--- toolchain check ---"
+          command -v hvigorw || true
+          command -v ohpm || true
+
+      - name: Install project dependencies
+        working-directory: .
+        run: ohpm install --all
+
+      - name: Build unsigned App
+        working-directory: .
+        run: hvigorw assembleApp --mode project -p product=default -p buildMode=debug --no-daemon --accept-license
+
+      - name: Sanitize packed config.json (Lite schema)
+        run: python3 scripts/clean_config_in_app.py "."/build/outputs/default/*.app
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shinon-Test-unsigned
+          path: build/outputs/default/*.app
+          if-no-files-found: error
